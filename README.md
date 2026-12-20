@@ -1,4 +1,4 @@
-# KBO 야구 주식 차트
+﻿# KBO 야구 주식 차트
 
 1982~2026 KBO 리그 10개 구단의 정규시즌 경기 결과를 주식 캔들 차트처럼 보여주는 정적 웹 페이지입니다.
 
@@ -39,4 +39,4 @@
 ## 구성
 
 - `index.html` — 차트·계산 코드·경기 데이터·차트 라이브러리가 모두 들어 있는 단일 파일. 내려받아 더블클릭해도 오프라인으로 동작합니다.
-- `LICENSE-lightweight-charts.txt` — 차트 라이브러리 [TradingView Lightweight Charts™](https://github.com/tradingview/lightweight-charts) v5.4.0 (Apache License 2.0) 라이선스 사본
+- `THIRD-PARTY-NOTICES.txt` — 번들된 차트 라이브러리 [TradingView Lightweight Charts™](https://github.com/tradingview/lightweight-charts) v5.4.0 (Apache License 2.0)의 라이선스 사본. 이 저장소의 나머지 내용에는 별도 라이선스를 지정하지 않습니다.
