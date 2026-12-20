@@ -358,6 +358,44 @@ button {
   font-size: 11px;
 }
 
+.ma-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ma-preset {
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.ma-preset:hover {
+  border-color: #c8cfdb;
+}
+
+.ma-preset[aria-pressed="true"] {
+  color: #ffffff;
+  background: var(--text);
+  border-color: var(--text);
+}
+
+.ma-preset:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
 .ma-row {
   display: grid;
   grid-template-columns: 40px 34px 70px minmax(0, 1fr) 28px;
@@ -747,7 +785,12 @@ button {
         <div id="ma-panel" aria-label="이동평균선 설정" hidden>
           <div class="ma-panel-head">
             <strong>이동평균선</strong>
-            <span>지난 n일 동안 주가 평균값을 이은 선</span>
+            <span>지난 n개 캔들 종가의 평균값을 이은 선</span>
+          </div>
+          <div class="ma-presets" role="group" aria-label="이동평균선 프리셋">
+            <span>프리셋</span>
+            <button type="button" class="ma-preset" data-preset="stock" aria-pressed="true">주식 5/20/60</button>
+            <button type="button" class="ma-preset" data-preset="baseball" aria-pressed="false">야구 6/24/72</button>
           </div>
           <div class="ma-row ma-row-head" aria-hidden="true">
             <span>표시</span><span>색깔</span><span>굵기</span><span>기간</span><span></span>
@@ -973,6 +1016,11 @@ button {
     { on: true, period: 20, color: "#8b5cf6", width: 1 },
     { on: true, period: 60, color: "#10b981", width: 1 },
   ];
+  // 5/20/60: 주식 거래일 관행(1주·1개월·1분기), 6/24/72: KBO 주 6경기 기준(1주·1개월·3개월)
+  const MA_PRESETS = {
+    stock: [5, 20, 60],
+    baseball: [6, 24, 72],
+  };
   const MA_NEW_COLORS = ["#f43f5e", "#0ea5e9", "#84cc16", "#8b5cf6", "#f59e0b", "#ec4899"];
   const MA_HEX = /^#[0-9a-f]{6}$/i;
 
@@ -1024,6 +1072,7 @@ button {
     maRows: document.getElementById("ma-rows"),
     maAdd: document.getElementById("ma-add"),
     maReset: document.getElementById("ma-reset"),
+    maPresets: Array.from(document.querySelectorAll("#ma-panel [data-preset]")),
     chartWrap: document.getElementById("chart-wrap"),
     chart: document.getElementById("chart"),
     tooltip: document.getElementById("tooltip"),
@@ -1341,9 +1390,32 @@ button {
     els.maAdd.disabled = state.maSettings.length >= MA_MAX;
   }
 
+  function renderMaPresetState() {
+    els.maPresets.forEach(function (btn) {
+      const periods = MA_PRESETS[btn.dataset.preset] || [];
+      const active =
+        state.maSettings.length === periods.length &&
+        state.maSettings.every(function (line, i) {
+          return line.on && line.period === periods[i];
+        });
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+  }
+
+  function applyMaPreset(key) {
+    const periods = MA_PRESETS[key];
+    if (!periods) return;
+    state.maSettings = periods.map(function (period, i) {
+      return { on: true, period: period, color: MA_DEFAULT[i].color, width: 1 };
+    });
+    renderMaPanel();
+    commitMa();
+  }
+
   function commitMa() {
     saveMa();
     renderMaLegend();
+    renderMaPresetState();
     syncMaSeries();
   }
 
@@ -1430,6 +1502,11 @@ button {
     });
 
     els.maPanel.addEventListener("click", function (event) {
+      const preset = event.target.closest(".ma-preset");
+      if (preset) {
+        applyMaPreset(preset.dataset.preset);
+        return;
+      }
       const del = event.target.closest(".ma-remove");
       if (!del || state.maSettings.length <= 1) return;
       state.maSettings.splice(Number(del.closest(".ma-row").dataset.index), 1);
@@ -1638,6 +1715,7 @@ button {
       renderWatchlist();
       createChart();
       renderMaLegend();
+      renderMaPresetState();
       renderSelected();
       bindEvents();
       bindMaSettings();
