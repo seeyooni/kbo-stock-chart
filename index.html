@@ -269,6 +269,7 @@ button {
 }
 
 #trend-btn,
+#hline-btn,
 #trend-clear,
 #trend-export,
 #trend-import {
@@ -287,6 +288,7 @@ button {
 }
 
 #trend-btn:hover,
+#hline-btn:hover,
 #trend-clear:hover,
 #trend-export:hover,
 #trend-import:hover {
@@ -294,19 +296,22 @@ button {
   border-color: #c8cfdb;
 }
 
-#trend-btn[aria-pressed="true"] {
+#trend-btn[aria-pressed="true"],
+#hline-btn[aria-pressed="true"] {
   color: #ffffff;
   background: var(--text);
   border-color: var(--text);
 }
 
 #trend-btn:disabled,
+#hline-btn:disabled,
 #trend-export:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
 #trend-btn:focus-visible,
+#hline-btn:focus-visible,
 #trend-clear:focus-visible,
 #trend-export:focus-visible,
 #trend-import:focus-visible {
@@ -883,9 +888,16 @@ button {
             </svg>
             <span>추세선</span>
           </button>
-          <button type="button" id="trend-clear" aria-label="추세선 지우기" title="이 차트의 추세선 모두 지우기" hidden>지우기</button>
-          <button type="button" id="trend-export" title="모든 구단·기간의 추세선을 JSON 파일로 저장" disabled>내보내기</button>
-          <button type="button" id="trend-import" title="저장해 둔 추세선 JSON 파일 불러오기">불러오기</button>
+          <button type="button" id="hline-btn" aria-pressed="false" title="수평선 그리기 — 차트를 클릭한 가격에 수평선">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M3 12h18"></path>
+              <circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"></circle>
+            </svg>
+            <span>수평선</span>
+          </button>
+          <button type="button" id="trend-clear" aria-label="그린 선 지우기" title="이 차트의 추세선·수평선 모두 지우기" hidden>지우기</button>
+          <button type="button" id="trend-export" title="모든 구단·기간의 추세선·수평선을 JSON 파일로 저장" disabled>내보내기</button>
+          <button type="button" id="trend-import" title="저장해 둔 추세선·수평선 JSON 파일 불러오기">불러오기</button>
           <input type="file" id="trend-import-file" accept=".json,application/json" hidden>
           <span id="trend-status" role="status" aria-live="polite"></span>
         </div>
@@ -1137,6 +1149,11 @@ button {
 
   function sanitizeTrendLine(raw) {
     if (!raw || typeof raw !== "object") return null;
+    if (raw.type === "h") {
+      const price = Number(raw.price);
+      if (!Number.isFinite(price) || price <= 0) return null;
+      return { type: "h", price: price };
+    }
     const a = raw.a;
     const b = raw.b;
     if (!a || !b) return null;
@@ -1283,6 +1300,7 @@ button {
     maReset: document.getElementById("ma-reset"),
     maPresets: Array.from(document.querySelectorAll("#ma-panel [data-preset]")),
     trendBtn: document.getElementById("trend-btn"),
+    hlineBtn: document.getElementById("hline-btn"),
     trendClear: document.getElementById("trend-clear"),
     trendExport: document.getElementById("trend-export"),
     trendImport: document.getElementById("trend-import"),
@@ -1310,7 +1328,9 @@ button {
     maSettings: loadMa(),
     trendLines: loadTrendLines(),
     trendMode: false,
+    trendTool: "trend",
     trendDraft: null,
+    trendPreviewY: null,
     trendRaf: 0,
   };
 
@@ -1796,7 +1816,14 @@ button {
     };
     for (const line of lines) drawTrendLine(layer, line, ctx);
 
-    if (state.trendMode && state.trendDraft) {
+    if (state.trendMode && state.trendTool === "h" && state.trendPreviewY !== null) {
+      layer.append(svgEl("line", {
+        x1: 0, y1: state.trendPreviewY, x2: pane.width, y2: state.trendPreviewY,
+        stroke: TREND_COLOR, "stroke-width": 2, "stroke-dasharray": "5 4", opacity: 0.6,
+      }));
+    }
+
+    if (state.trendMode && state.trendTool === "trend" && state.trendDraft) {
       const d = state.trendDraft;
       const ax = trendIndexToX(d.x);
       const ay = trendPriceToY(d.price);
@@ -1812,7 +1839,45 @@ button {
     }
   }
 
+  function appendTrendLabel(anchorX, y, target, ctx) {
+    if (target === null || y === null) return;
+    const label = document.createElement("div");
+    label.className = "trend-label";
+    label.style.left = anchorX + "px";
+    label.style.top = Math.max(28, Math.min(ctx.pane.height - 28, y)) + "px";
+    label.title = "연속 승리(승 +1% 복리) 기준 · 무승부는 영향 없음 · 패배가 섞이면 그만큼 더 필요합니다";
+
+    const main = document.createElement("span");
+    main.textContent = "목표 " + fmtPrice(target);
+
+    const sub = document.createElement("span");
+    sub.className = "trend-sub";
+    const wins = window.KboCalc.winsNeeded(ctx.current, target);
+    if (wins === null) {
+      sub.textContent = "계산 불가";
+    } else if (wins === 0) {
+      sub.textContent = "이미 도달";
+    } else {
+      sub.classList.add("up");
+      sub.textContent = fmtPct(((target - ctx.current) / ctx.current) * 100) + " · " + wins + "승 필요";
+    }
+
+    label.append(main, sub);
+    els.trendLabels.append(label);
+  }
+
   function drawTrendLine(layer, line, ctx) {
+    if (line.type === "h") {
+      const y = trendPriceToY(line.price);
+      if (y === null) return;
+      layer.append(svgEl("line", {
+        x1: 0, y1: y, x2: ctx.pane.width, y2: y,
+        stroke: TREND_COLOR, "stroke-width": 2,
+      }));
+      appendTrendLabel(ctx.pane.width - 4, y, line.price, ctx);
+      return;
+    }
+
     const xA = trendIndexToX(line.a.x);
     const yA = trendPriceToY(line.a.price);
     const xB = trendIndexToX(line.b.x);
@@ -1835,44 +1900,32 @@ button {
     layer.append(svgEl("circle", { cx: xA, cy: yA, r: 3.5, fill: TREND_COLOR }));
     layer.append(svgEl("circle", { cx: xB, cy: yB, r: 3.5, fill: TREND_COLOR }));
 
-    if (!ctx.lastVisible || target === null || yT === null) return;
-
-    const label = document.createElement("div");
-    label.className = "trend-label";
-    label.style.left = ctx.lastX + "px";
-    label.style.top = Math.max(28, Math.min(ctx.pane.height - 28, yT)) + "px";
-    label.title = "연속 승리(승 +1% 복리) 기준 · 무승부는 영향 없음 · 패배가 섞이면 그만큼 더 필요합니다";
-
-    const main = document.createElement("span");
-    main.textContent = "목표 " + fmtPrice(target);
-
-    const sub = document.createElement("span");
-    sub.className = "trend-sub";
-    const wins = window.KboCalc.winsNeeded(ctx.current, target);
-    if (wins === null) {
-      sub.textContent = "계산 불가";
-    } else if (wins === 0) {
-      sub.textContent = "이미 도달";
-    } else {
-      sub.classList.add("up");
-      sub.textContent = fmtPct(((target - ctx.current) / ctx.current) * 100) + " · " + wins + "승 필요";
-    }
-
-    label.append(main, sub);
-    els.trendLabels.append(label);
+    if (!ctx.lastVisible || yT === null) return;
+    appendTrendLabel(ctx.lastX, yT, target, ctx);
   }
 
   function setTrendMode(on) {
     state.trendMode = !!on;
     state.trendDraft = null;
+    state.trendPreviewY = null;
     els.chartWrap.classList.toggle("drawing", state.trendMode);
-    els.trendBtn.setAttribute("aria-pressed", state.trendMode ? "true" : "false");
+    els.trendBtn.setAttribute("aria-pressed", state.trendMode && state.trendTool === "trend" ? "true" : "false");
+    els.hlineBtn.setAttribute("aria-pressed", state.trendMode && state.trendTool === "h" ? "true" : "false");
     state.chart.applyOptions({
       handleScroll: !state.trendMode,
       handleScale: !state.trendMode,
     });
     if (state.trendMode) hideTooltip();
     renderTrendOverlay();
+  }
+
+  function toggleTrendTool(tool) {
+    if (state.trendMode && state.trendTool === tool) {
+      setTrendMode(false);
+      return;
+    }
+    state.trendTool = tool;
+    setTrendMode(true);
   }
 
   function trendPointFromEvent(event) {
@@ -1902,13 +1955,19 @@ button {
   }
 
   function trendLineSig(line) {
+    if (line.type === "h") return "h|" + line.price;
     return [line.a.x, line.a.price, line.b.x, line.b.price].join("|");
   }
 
   function bindTrendTools() {
     els.trendBtn.addEventListener("click", function () {
       if (els.trendBtn.disabled) return;
-      setTrendMode(!state.trendMode);
+      toggleTrendTool("trend");
+    });
+
+    els.hlineBtn.addEventListener("click", function () {
+      if (els.hlineBtn.disabled) return;
+      toggleTrendTool("h");
     });
 
     els.trendExport.addEventListener("click", function () {
@@ -1926,7 +1985,7 @@ button {
       link.click();
       link.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-      setTrendStatus("추세선 파일을 내보냈습니다.");
+      setTrendStatus("선 파일을 내보냈습니다.");
     });
 
     els.trendImport.addEventListener("click", function () {
@@ -1945,12 +2004,12 @@ button {
       try {
         parsed = JSON.parse(await file.text());
       } catch (_) {
-        setTrendStatus("추세선 파일을 읽을 수 없습니다.");
+        setTrendStatus("선 파일을 읽을 수 없습니다.");
         return;
       }
       const res = window.KboCalc.parseTrendImport(parsed, state.rankedIds);
       if (!res.lines) {
-        setTrendStatus("불러올 추세선이 없습니다.");
+        setTrendStatus("불러올 선이 없습니다.");
         return;
       }
       let added = 0;
@@ -1967,12 +2026,12 @@ button {
         }
       }
       if (added === 0) {
-        setTrendStatus("이미 있는 추세선입니다.");
+        setTrendStatus("이미 있는 선입니다.");
         return;
       }
       saveTrendLines();
       renderTrendOverlay();
-      setTrendStatus("추세선 " + added + "개를 불러왔습니다.");
+      setTrendStatus("선 " + added + "개를 불러왔습니다.");
     });
 
     els.trendClear.addEventListener("click", function () {
@@ -1989,6 +2048,14 @@ button {
       event.preventDefault();
       const p = trendPointFromEvent(event);
       if (!p) return;
+      const key = trendKey();
+      if (state.trendTool === "h") {
+        if (!state.trendLines[key]) state.trendLines[key] = [];
+        state.trendLines[key].push({ type: "h", price: p.price });
+        saveTrendLines();
+        setTrendMode(false);
+        return;
+      }
       if (!state.trendDraft) {
         state.trendDraft = { x: p.x, price: p.price, cursor: null };
         renderTrendOverlay();
@@ -1998,7 +2065,6 @@ button {
       const a = { x: state.trendDraft.x, price: state.trendDraft.price };
       const b = { x: p.x, price: p.price };
       const line = a.x < b.x ? { a: a, b: b } : { a: b, b: a };
-      const key = trendKey();
       if (!state.trendLines[key]) state.trendLines[key] = [];
       state.trendLines[key].push(line);
       saveTrendLines();
@@ -2006,16 +2072,32 @@ button {
     });
 
     els.trendLayer.addEventListener("pointermove", function (event) {
-      if (!state.trendMode || !state.trendDraft) return;
+      if (!state.trendMode) return;
       const rect = els.chart.getBoundingClientRect();
+      if (state.trendTool === "h") {
+        const y = event.clientY - rect.top;
+        const pane = state.chart.paneSize(0);
+        state.trendPreviewY = y >= 0 && y <= pane.height ? y : null;
+        renderTrendOverlay();
+        return;
+      }
+      if (!state.trendDraft) return;
       state.trendDraft.cursor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
       renderTrendOverlay();
     });
 
     els.trendLayer.addEventListener("pointerleave", function () {
-      if (!state.trendMode || !state.trendDraft) return;
-      state.trendDraft.cursor = null;
-      renderTrendOverlay();
+      if (!state.trendMode) return;
+      let changed = false;
+      if (state.trendDraft) {
+        state.trendDraft.cursor = null;
+        changed = true;
+      }
+      if (state.trendPreviewY !== null) {
+        state.trendPreviewY = null;
+        changed = true;
+      }
+      if (changed) renderTrendOverlay();
     });
 
     document.addEventListener("keydown", function (event) {
@@ -2035,6 +2117,7 @@ button {
     hideTooltip();
     if (state.trendMode) setTrendMode(false);
     els.trendBtn.disabled = state.candles.length === 0;
+    els.hlineBtn.disabled = state.candles.length === 0;
 
     if (state.candles.length === 0) {
       state.candleSeries.setData([]);
