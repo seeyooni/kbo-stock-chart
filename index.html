@@ -269,7 +269,9 @@ button {
 }
 
 #trend-btn,
-#trend-clear {
+#trend-clear,
+#trend-export,
+#trend-import {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -285,7 +287,9 @@ button {
 }
 
 #trend-btn:hover,
-#trend-clear:hover {
+#trend-clear:hover,
+#trend-export:hover,
+#trend-import:hover {
   color: var(--text);
   border-color: #c8cfdb;
 }
@@ -296,15 +300,24 @@ button {
   border-color: var(--text);
 }
 
-#trend-btn:disabled {
+#trend-btn:disabled,
+#trend-export:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
 #trend-btn:focus-visible,
-#trend-clear:focus-visible {
+#trend-clear:focus-visible,
+#trend-export:focus-visible,
+#trend-import:focus-visible {
   outline: 2px solid var(--text);
   outline-offset: 1px;
+}
+
+#trend-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 #ma-tools {
@@ -871,6 +884,10 @@ button {
             <span>추세선</span>
           </button>
           <button type="button" id="trend-clear" aria-label="추세선 지우기" title="이 차트의 추세선 모두 지우기" hidden>지우기</button>
+          <button type="button" id="trend-export" title="모든 구단·기간의 추세선을 JSON 파일로 저장" disabled>내보내기</button>
+          <button type="button" id="trend-import" title="저장해 둔 추세선 JSON 파일 불러오기">불러오기</button>
+          <input type="file" id="trend-import-file" accept=".json,application/json" hidden>
+          <span id="trend-status" role="status" aria-live="polite"></span>
         </div>
         <div id="ma-tools">
           <div id="ma-legend" aria-label="이동평균선"></div>
@@ -1116,6 +1133,53 @@ button {
     return a.price + ((b.price - a.price) * (x - a.x)) / (b.x - a.x);
   }
 
+  const TREND_KEY_RE = /^[a-z0-9_]+:(game|week|month|season)$/;
+
+  function sanitizeTrendLine(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const a = raw.a;
+    const b = raw.b;
+    if (!a || !b) return null;
+    const xs = [a.x, b.x].map(Number);
+    const prices = [a.price, b.price].map(Number);
+    if (!xs.every(Number.isFinite) || !prices.every(Number.isFinite)) return null;
+    if (prices.some(function (p) { return p <= 0; })) return null;
+    const ax = Math.round(xs[0]);
+    const bx = Math.round(xs[1]);
+    if (ax < 0 || bx < 0 || ax === bx) return null;
+    return ax < bx
+      ? { a: { x: ax, price: prices[0] }, b: { x: bx, price: prices[1] } }
+      : { a: { x: bx, price: prices[1] }, b: { x: ax, price: prices[0] } };
+  }
+
+  function normalizeTrendLines(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const key of Object.keys(raw)) {
+      if (!TREND_KEY_RE.test(key) || !Array.isArray(raw[key])) continue;
+      const lines = raw[key].map(sanitizeTrendLine).filter(Boolean);
+      if (lines.length > 0) out[key] = lines;
+    }
+    return out;
+  }
+
+  // 내보내기 파일({version, charts}) 또는 저장소 맵을 읽어 알려진 구단만 남긴다
+  function parseTrendImport(raw, validTeamIds) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { lines: null, error: "invalid" };
+    const src = raw.charts && typeof raw.charts === "object" && !Array.isArray(raw.charts) ? raw.charts : raw;
+    const allowed = new Set(Array.isArray(validTeamIds) ? validTeamIds : []);
+    const normalized = normalizeTrendLines(src);
+    const lines = {};
+    let total = 0;
+    for (const key of Object.keys(normalized)) {
+      const team = key.split(":")[0];
+      if (allowed.size > 0 && !allowed.has(team)) continue;
+      lines[key] = normalized[key];
+      total += normalized[key].length;
+    }
+    return total > 0 ? { lines: lines, error: null } : { lines: null, error: "empty" };
+  }
+
   return {
     applyResult: applyResult,
     buildSeries: buildSeries,
@@ -1125,6 +1189,9 @@ button {
     resolveTeamId: resolveTeamId,
     winsNeeded: winsNeeded,
     linePriceAt: linePriceAt,
+    sanitizeTrendLine: sanitizeTrendLine,
+    normalizeTrendLines: normalizeTrendLines,
+    parseTrendImport: parseTrendImport,
   };
 });
 
@@ -1153,34 +1220,9 @@ button {
   const TREND_KEY = "kbo_trend_lines_v1";
   const TREND_COLOR = "#1b2230";
 
-  function sanitizeTrendLine(raw) {
-    if (!raw || typeof raw !== "object") return null;
-    const a = raw.a;
-    const b = raw.b;
-    if (!a || !b) return null;
-    const xs = [a.x, b.x].map(Number);
-    const prices = [a.price, b.price].map(Number);
-    if (!xs.every(Number.isFinite) || !prices.every(Number.isFinite)) return null;
-    if (prices.some(function (p) { return p <= 0; })) return null;
-    const ax = Math.round(xs[0]);
-    const bx = Math.round(xs[1]);
-    if (ax < 0 || bx < 0 || ax === bx) return null;
-    return ax < bx
-      ? { a: { x: ax, price: prices[0] }, b: { x: bx, price: prices[1] } }
-      : { a: { x: bx, price: prices[1] }, b: { x: ax, price: prices[0] } };
-  }
-
   function loadTrendLines() {
     try {
-      const parsed = JSON.parse(localStorage.getItem(TREND_KEY) || "{}");
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-      const out = {};
-      for (const key of Object.keys(parsed)) {
-        if (!Array.isArray(parsed[key])) continue;
-        const lines = parsed[key].map(sanitizeTrendLine).filter(Boolean);
-        if (lines.length > 0) out[key] = lines;
-      }
-      return out;
+      return window.KboCalc.normalizeTrendLines(JSON.parse(localStorage.getItem(TREND_KEY) || "{}"));
     } catch (_) {
       return {};
     }
@@ -1242,6 +1284,10 @@ button {
     maPresets: Array.from(document.querySelectorAll("#ma-panel [data-preset]")),
     trendBtn: document.getElementById("trend-btn"),
     trendClear: document.getElementById("trend-clear"),
+    trendExport: document.getElementById("trend-export"),
+    trendImport: document.getElementById("trend-import"),
+    trendImportFile: document.getElementById("trend-import-file"),
+    trendStatus: document.getElementById("trend-status"),
     trendLayer: document.getElementById("trend-layer"),
     trendLabels: document.getElementById("trend-labels"),
     chartWrap: document.getElementById("chart-wrap"),
@@ -1734,6 +1780,7 @@ button {
     const key = trendKey();
     const lines = state.trendLines[key] || [];
     els.trendClear.hidden = lines.length === 0;
+    els.trendExport.disabled = Object.keys(state.trendLines).length === 0;
     if (state.candles.length === 0 || !state.selectedId) return;
 
     const pane = state.chart.paneSize(0);
@@ -1844,10 +1891,88 @@ button {
     };
   }
 
+  let trendStatusTimer = 0;
+
+  function setTrendStatus(message) {
+    els.trendStatus.textContent = message;
+    clearTimeout(trendStatusTimer);
+    if (message) {
+      trendStatusTimer = setTimeout(function () { els.trendStatus.textContent = ""; }, 4000);
+    }
+  }
+
+  function trendLineSig(line) {
+    return [line.a.x, line.a.price, line.b.x, line.b.price].join("|");
+  }
+
   function bindTrendTools() {
     els.trendBtn.addEventListener("click", function () {
       if (els.trendBtn.disabled) return;
       setTrendMode(!state.trendMode);
+    });
+
+    els.trendExport.addEventListener("click", function () {
+      if (Object.keys(state.trendLines).length === 0) return;
+      const now = new Date();
+      const pad = function (n) { return String(n).padStart(2, "0"); };
+      const name = "kbo-trend-lines-" + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + ".json";
+      const payload = { version: 1, exportedAt: now.toISOString(), charts: state.trendLines };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      setTrendStatus("추세선 파일을 내보냈습니다.");
+    });
+
+    els.trendImport.addEventListener("click", function () {
+      els.trendImportFile.click();
+    });
+
+    els.trendImportFile.addEventListener("change", async function () {
+      const file = els.trendImportFile.files && els.trendImportFile.files[0];
+      els.trendImportFile.value = "";
+      if (!file) return;
+      if (file.size > 2 * 1024 * 1024) {
+        setTrendStatus("파일이 너무 큽니다.");
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(await file.text());
+      } catch (_) {
+        setTrendStatus("추세선 파일을 읽을 수 없습니다.");
+        return;
+      }
+      const res = window.KboCalc.parseTrendImport(parsed, state.rankedIds);
+      if (!res.lines) {
+        setTrendStatus("불러올 추세선이 없습니다.");
+        return;
+      }
+      let added = 0;
+      for (const key of Object.keys(res.lines)) {
+        if (!state.trendLines[key]) state.trendLines[key] = [];
+        const target = state.trendLines[key];
+        const existing = new Set(target.map(trendLineSig));
+        for (const line of res.lines[key]) {
+          const sig = trendLineSig(line);
+          if (existing.has(sig)) continue;
+          existing.add(sig);
+          target.push(line);
+          added += 1;
+        }
+      }
+      if (added === 0) {
+        setTrendStatus("이미 있는 추세선입니다.");
+        return;
+      }
+      saveTrendLines();
+      renderTrendOverlay();
+      setTrendStatus("추세선 " + added + "개를 불러왔습니다.");
     });
 
     els.trendClear.addEventListener("click", function () {
