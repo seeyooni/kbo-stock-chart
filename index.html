@@ -262,6 +262,51 @@ button {
   border-color: var(--text);
 }
 
+#draw-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#trend-btn,
+#trend-clear {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+#trend-btn:hover,
+#trend-clear:hover {
+  color: var(--text);
+  border-color: #c8cfdb;
+}
+
+#trend-btn[aria-pressed="true"] {
+  color: #ffffff;
+  background: var(--text);
+  border-color: var(--text);
+}
+
+#trend-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+#trend-btn:focus-visible,
+#trend-clear:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
 #ma-tools {
   display: flex;
   align-items: center;
@@ -554,6 +599,56 @@ button {
   inset: 0;
 }
 
+#trend-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#chart-wrap.drawing #trend-layer {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+#trend-labels {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.trend-label {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: #ffffff;
+  background: rgba(27, 34, 48, 0.92);
+  border-radius: 8px;
+  box-shadow: 0 6px 16px rgba(20, 30, 50, 0.18);
+  transform: translate(calc(-100% - 10px), -50%);
+  pointer-events: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-sub {
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.trend-label .trend-sub.up {
+  color: #ffb1b6;
+}
+
 #tooltip {
   position: absolute;
   z-index: 10;
@@ -766,6 +861,17 @@ button {
         <button type="button" class="tab" data-timeframe="week" aria-pressed="false">주</button>
         <button type="button" class="tab" data-timeframe="month" aria-pressed="true">월</button>
         <button type="button" class="tab" data-timeframe="season" aria-pressed="false">시즌</button>
+        <div id="draw-tools" role="group" aria-label="차트 그리기">
+          <button type="button" id="trend-btn" aria-pressed="false" title="추세선 그리기 — 차트에서 시작점과 끝점을 차례로 클릭">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 19 20 5"></path>
+              <circle cx="4" cy="19" r="2" fill="currentColor" stroke="none"></circle>
+              <circle cx="20" cy="5" r="2" fill="currentColor" stroke="none"></circle>
+            </svg>
+            <span>추세선</span>
+          </button>
+          <button type="button" id="trend-clear" aria-label="추세선 지우기" title="이 차트의 추세선 모두 지우기" hidden>지우기</button>
+        </div>
         <div id="ma-tools">
           <div id="ma-legend" aria-label="이동평균선"></div>
           <button
@@ -805,6 +911,8 @@ button {
 
       <div id="chart-wrap">
         <div id="chart"></div>
+        <svg id="trend-layer" aria-hidden="true"></svg>
+        <div id="trend-labels"></div>
         <div id="tooltip" hidden></div>
         <div id="empty-state" hidden>표시할 경기 데이터가 없습니다.</div>
       </div>
@@ -990,6 +1098,24 @@ button {
     return rankedIds.indexOf(hashId) !== -1 ? hashId : rankedIds[0];
   }
 
+  // 연속 승리(+1% 복리)만으로 target 이상에 도달하는 최소 승수
+  function winsNeeded(current, target) {
+    const cur = Number(current);
+    const tgt = Number(target);
+    if (!Number.isFinite(cur) || !Number.isFinite(tgt) || cur <= 0 || tgt <= 0) return null;
+    if (tgt <= cur) return 0;
+    const steps = Math.log(tgt / cur) / Math.log(FACTORS.W);
+    return Math.max(1, Math.ceil(steps - 1e-9));
+  }
+
+  // 두 점 (x=캔들 논리 인덱스, price)을 지나는 직선의 x에서의 가격 (보간·외삽)
+  function linePriceAt(a, b, x) {
+    if (!a || !b) return null;
+    if (![a.x, b.x, x, a.price, b.price].every(Number.isFinite)) return null;
+    if (a.x === b.x) return null;
+    return a.price + ((b.price - a.price) * (x - a.x)) / (b.x - a.x);
+  }
+
   return {
     applyResult: applyResult,
     buildSeries: buildSeries,
@@ -997,6 +1123,8 @@ button {
     movingAverage: movingAverage,
     summarize: summarize,
     resolveTeamId: resolveTeamId,
+    winsNeeded: winsNeeded,
+    linePriceAt: linePriceAt,
   };
 });
 
@@ -1022,6 +1150,45 @@ button {
     baseball: [6, 24, 72],
   };
   const MA_NEW_COLORS = ["#f43f5e", "#0ea5e9", "#84cc16", "#8b5cf6", "#f59e0b", "#ec4899"];
+  const TREND_KEY = "kbo_trend_lines_v1";
+  const TREND_COLOR = "#1b2230";
+
+  function sanitizeTrendLine(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const a = raw.a;
+    const b = raw.b;
+    if (!a || !b) return null;
+    const xs = [a.x, b.x].map(Number);
+    const prices = [a.price, b.price].map(Number);
+    if (!xs.every(Number.isFinite) || !prices.every(Number.isFinite)) return null;
+    if (prices.some(function (p) { return p <= 0; })) return null;
+    const ax = Math.round(xs[0]);
+    const bx = Math.round(xs[1]);
+    if (ax < 0 || bx < 0 || ax === bx) return null;
+    return ax < bx
+      ? { a: { x: ax, price: prices[0] }, b: { x: bx, price: prices[1] } }
+      : { a: { x: bx, price: prices[1] }, b: { x: ax, price: prices[0] } };
+  }
+
+  function loadTrendLines() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(TREND_KEY) || "{}");
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const out = {};
+      for (const key of Object.keys(parsed)) {
+        if (!Array.isArray(parsed[key])) continue;
+        const lines = parsed[key].map(sanitizeTrendLine).filter(Boolean);
+        if (lines.length > 0) out[key] = lines;
+      }
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveTrendLines() {
+    try { localStorage.setItem(TREND_KEY, JSON.stringify(state.trendLines)); } catch (_) { /* ignore */ }
+  }
   const MA_HEX = /^#[0-9a-f]{6}$/i;
 
   function defaultMa() {
@@ -1073,6 +1240,10 @@ button {
     maAdd: document.getElementById("ma-add"),
     maReset: document.getElementById("ma-reset"),
     maPresets: Array.from(document.querySelectorAll("#ma-panel [data-preset]")),
+    trendBtn: document.getElementById("trend-btn"),
+    trendClear: document.getElementById("trend-clear"),
+    trendLayer: document.getElementById("trend-layer"),
+    trendLabels: document.getElementById("trend-labels"),
     chartWrap: document.getElementById("chart-wrap"),
     chart: document.getElementById("chart"),
     tooltip: document.getElementById("tooltip"),
@@ -1091,6 +1262,10 @@ button {
     candleSeries: null,
     maSeries: [],
     maSettings: loadMa(),
+    trendLines: loadTrendLines(),
+    trendMode: false,
+    trendDraft: null,
+    trendRaf: 0,
   };
 
   function fmtPrice(value) {
@@ -1286,6 +1461,7 @@ button {
     state.maSeries = [];
 
     state.chart.subscribeCrosshairMove(onCrosshairMove);
+    state.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleTrendOverlay);
     els.chart.addEventListener("mouseleave", hideTooltip);
 
     const resizeObserver = new ResizeObserver(function () {
@@ -1293,6 +1469,7 @@ button {
       const height = els.chart.clientHeight;
       if (width > 0 && height > 0) {
         state.chart.applyOptions({ width: width, height: height });
+        scheduleTrendOverlay();
       }
     });
     resizeObserver.observe(els.chart);
@@ -1515,6 +1692,212 @@ button {
     });
   }
 
+  function trendKey() {
+    return state.selectedId + ":" + state.timeframe;
+  }
+
+  function trendIndexToX(index) {
+    const x = state.chart.timeScale().logicalToCoordinate(index);
+    return Number.isFinite(x) ? x : null;
+  }
+
+  function trendPriceToY(price) {
+    const y = state.candleSeries.priceToCoordinate(price);
+    return Number.isFinite(y) ? y : null;
+  }
+
+  function svgEl(name, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const k in attrs) el.setAttribute(k, String(attrs[k]));
+    return el;
+  }
+
+  function scheduleTrendOverlay() {
+    if (state.trendRaf) return;
+    state.trendRaf = requestAnimationFrame(function () {
+      state.trendRaf = 0;
+      renderTrendOverlay();
+    });
+  }
+
+  function renderTrendOverlay() {
+    if (!state.chart || !els.trendLayer) return;
+    const layer = els.trendLayer;
+    const w = els.chart.clientWidth;
+    const h = els.chart.clientHeight;
+    layer.setAttribute("width", w);
+    layer.setAttribute("height", h);
+    layer.setAttribute("viewBox", "0 0 " + w + " " + h);
+    layer.replaceChildren();
+    els.trendLabels.replaceChildren();
+
+    const key = trendKey();
+    const lines = state.trendLines[key] || [];
+    els.trendClear.hidden = lines.length === 0;
+    if (state.candles.length === 0 || !state.selectedId) return;
+
+    const pane = state.chart.paneSize(0);
+    const lastIndex = state.candles.length - 1;
+    const lastX = trendIndexToX(lastIndex);
+    const lastVisible = lastX !== null && lastX >= 0 && lastX <= pane.width;
+    const ctx = {
+      lastIndex: lastIndex,
+      lastX: lastX,
+      lastVisible: lastVisible,
+      current: state.candles[lastIndex].close,
+      pane: pane,
+    };
+    for (const line of lines) drawTrendLine(layer, line, ctx);
+
+    if (state.trendMode && state.trendDraft) {
+      const d = state.trendDraft;
+      const ax = trendIndexToX(d.x);
+      const ay = trendPriceToY(d.price);
+      if (ax !== null && ay !== null) {
+        if (d.cursor) {
+          layer.append(svgEl("line", {
+            x1: ax, y1: ay, x2: d.cursor.x, y2: d.cursor.y,
+            stroke: TREND_COLOR, "stroke-width": 2, "stroke-dasharray": "5 4", "stroke-linecap": "round",
+          }));
+        }
+        layer.append(svgEl("circle", { cx: ax, cy: ay, r: 4.5, fill: "#ffffff", stroke: TREND_COLOR, "stroke-width": 2 }));
+      }
+    }
+  }
+
+  function drawTrendLine(layer, line, ctx) {
+    const xA = trendIndexToX(line.a.x);
+    const yA = trendPriceToY(line.a.price);
+    const xB = trendIndexToX(line.b.x);
+    const yB = trendPriceToY(line.b.price);
+    if (xA === null || yA === null || xB === null || yB === null) return;
+
+    const target = window.KboCalc.linePriceAt(line.a, line.b, ctx.lastIndex);
+    const yT = target === null ? null : trendPriceToY(target);
+
+    layer.append(svgEl("line", {
+      x1: xA, y1: yA, x2: xB, y2: yB,
+      stroke: TREND_COLOR, "stroke-width": 2, "stroke-linecap": "round",
+    }));
+    if (ctx.lastX !== null && yT !== null && ctx.lastIndex > line.b.x) {
+      layer.append(svgEl("line", {
+        x1: xB, y1: yB, x2: ctx.lastX, y2: yT,
+        stroke: TREND_COLOR, "stroke-width": 2, "stroke-dasharray": "5 4", opacity: 0.85,
+      }));
+    }
+    layer.append(svgEl("circle", { cx: xA, cy: yA, r: 3.5, fill: TREND_COLOR }));
+    layer.append(svgEl("circle", { cx: xB, cy: yB, r: 3.5, fill: TREND_COLOR }));
+
+    if (!ctx.lastVisible || target === null || yT === null) return;
+
+    const label = document.createElement("div");
+    label.className = "trend-label";
+    label.style.left = ctx.lastX + "px";
+    label.style.top = Math.max(28, Math.min(ctx.pane.height - 28, yT)) + "px";
+    label.title = "연속 승리(승 +1% 복리) 기준 · 무승부는 영향 없음 · 패배가 섞이면 그만큼 더 필요합니다";
+
+    const main = document.createElement("span");
+    main.textContent = "목표 " + fmtPrice(target);
+
+    const sub = document.createElement("span");
+    sub.className = "trend-sub";
+    const wins = window.KboCalc.winsNeeded(ctx.current, target);
+    if (wins === null) {
+      sub.textContent = "계산 불가";
+    } else if (wins === 0) {
+      sub.textContent = "이미 도달";
+    } else {
+      sub.classList.add("up");
+      sub.textContent = fmtPct(((target - ctx.current) / ctx.current) * 100) + " · " + wins + "승 필요";
+    }
+
+    label.append(main, sub);
+    els.trendLabels.append(label);
+  }
+
+  function setTrendMode(on) {
+    state.trendMode = !!on;
+    state.trendDraft = null;
+    els.chartWrap.classList.toggle("drawing", state.trendMode);
+    els.trendBtn.setAttribute("aria-pressed", state.trendMode ? "true" : "false");
+    state.chart.applyOptions({
+      handleScroll: !state.trendMode,
+      handleScale: !state.trendMode,
+    });
+    if (state.trendMode) hideTooltip();
+    renderTrendOverlay();
+  }
+
+  function trendPointFromEvent(event) {
+    if (state.candles.length === 0) return null;
+    const rect = els.chart.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+    const pane = state.chart.paneSize(0);
+    if (x < 0 || x > pane.width || y < 0 || y > pane.height) return null;
+    const logical = state.chart.timeScale().coordinateToLogical(x);
+    const price = state.candleSeries.coordinateToPrice(y);
+    if (!Number.isFinite(logical) || !Number.isFinite(price) || price <= 0) return null;
+    return {
+      x: Math.max(0, Math.min(state.candles.length - 1, Math.round(logical))),
+      price: Math.round(price * 100) / 100,
+    };
+  }
+
+  function bindTrendTools() {
+    els.trendBtn.addEventListener("click", function () {
+      if (els.trendBtn.disabled) return;
+      setTrendMode(!state.trendMode);
+    });
+
+    els.trendClear.addEventListener("click", function () {
+      const key = trendKey();
+      if (!state.trendLines[key]) return;
+      delete state.trendLines[key];
+      saveTrendLines();
+      if (state.trendMode) setTrendMode(false);
+      else renderTrendOverlay();
+    });
+
+    els.trendLayer.addEventListener("pointerdown", function (event) {
+      if (!state.trendMode || event.button !== 0) return;
+      event.preventDefault();
+      const p = trendPointFromEvent(event);
+      if (!p) return;
+      if (!state.trendDraft) {
+        state.trendDraft = { x: p.x, price: p.price, cursor: null };
+        renderTrendOverlay();
+        return;
+      }
+      if (p.x === state.trendDraft.x) return;
+      const a = { x: state.trendDraft.x, price: state.trendDraft.price };
+      const b = { x: p.x, price: p.price };
+      const line = a.x < b.x ? { a: a, b: b } : { a: b, b: a };
+      const key = trendKey();
+      if (!state.trendLines[key]) state.trendLines[key] = [];
+      state.trendLines[key].push(line);
+      saveTrendLines();
+      setTrendMode(false);
+    });
+
+    els.trendLayer.addEventListener("pointermove", function (event) {
+      if (!state.trendMode || !state.trendDraft) return;
+      const rect = els.chart.getBoundingClientRect();
+      state.trendDraft.cursor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      renderTrendOverlay();
+    });
+
+    els.trendLayer.addEventListener("pointerleave", function () {
+      if (!state.trendMode || !state.trendDraft) return;
+      state.trendDraft.cursor = null;
+      renderTrendOverlay();
+    });
+
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && state.trendMode) setTrendMode(false);
+    });
+  }
+
   function renderChart() {
     const data = state.teamData[state.selectedId];
     state.candles = window.KboCalc.buildCandles(data.series, state.timeframe);
@@ -1525,12 +1908,15 @@ button {
     );
 
     hideTooltip();
+    if (state.trendMode) setTrendMode(false);
+    els.trendBtn.disabled = state.candles.length === 0;
 
     if (state.candles.length === 0) {
       state.candleSeries.setData([]);
       syncMaSeries();
       els.emptyState.textContent = "표시할 경기 데이터가 없습니다.";
       els.emptyState.hidden = false;
+      renderTrendOverlay();
       return;
     }
 
@@ -1543,6 +1929,8 @@ button {
       timeScale: { timeVisible: isGame, secondsVisible: isGame },
     });
     state.chart.timeScale().fitContent();
+    renderTrendOverlay();
+    scheduleTrendOverlay();
   }
 
   function renderSelected() {
@@ -1719,6 +2107,7 @@ button {
       renderSelected();
       bindEvents();
       bindMaSettings();
+      bindTrendTools();
     } catch (err) {
       console.error(err);
       els.emptyState.textContent = "데이터를 불러오지 못했습니다. 로컬 서버로 실행했는지 확인해 주세요.";
