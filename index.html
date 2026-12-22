@@ -1013,8 +1013,8 @@ button {
           </div>
           <div class="ma-presets" role="group" aria-label="이동평균선 프리셋">
             <span>프리셋</span>
-            <button type="button" class="ma-preset" data-preset="stock" aria-pressed="true">주식 5/20/60</button>
-            <button type="button" class="ma-preset" data-preset="baseball" aria-pressed="false">야구 6/24/72</button>
+            <button type="button" class="ma-preset" data-preset="stock" aria-pressed="false">주식 5/20/60</button>
+            <button type="button" class="ma-preset" data-preset="baseball" aria-pressed="true">야구 6/24/72</button>
           </div>
           <div class="ma-row ma-row-head" aria-hidden="true">
             <span>표시</span><span>색깔</span><span>굵기</span><span>기간</span><span></span>
@@ -1348,9 +1348,9 @@ button {
   const MA_KEY = "kbo_ma_settings_v1";
   const MA_MAX = 6;
   const MA_DEFAULT = [
-    { on: true, period: 5, color: "#f59e0b", width: 1 },
-    { on: true, period: 20, color: "#8b5cf6", width: 1 },
-    { on: true, period: 60, color: "#10b981", width: 1 },
+    { on: true, period: 6, color: "#f59e0b", width: 1 },
+    { on: true, period: 24, color: "#8b5cf6", width: 1 },
+    { on: true, period: 72, color: "#10b981", width: 1 },
   ];
   // 5/20/60: 주식 거래일 관행(1주·1개월·1분기), 6/24/72: KBO 주 6경기 기준(1주·1개월·3개월)
   const MA_PRESETS = {
