@@ -325,6 +325,36 @@ button {
   color: var(--muted);
 }
 
+#rsi-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+#rsi-toggle:hover {
+  color: var(--text);
+  border-color: #c8cfdb;
+}
+
+#rsi-toggle[aria-pressed="true"] {
+  color: #ffffff;
+  background: #8b5cf6;
+  border-color: #8b5cf6;
+}
+
+#rsi-toggle:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
 #ma-tools {
   display: flex;
   align-items: center;
@@ -619,7 +649,8 @@ button {
 
 #trend-layer {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
   z-index: 2;
   overflow: hidden;
   pointer-events: none;
@@ -700,6 +731,28 @@ button {
 
 .trend-label .trend-sub.up {
   color: #ffb1b6;
+}
+
+#rsi-legend {
+  position: absolute;
+  left: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.86);
+  border-radius: 6px;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+#rsi-legend b {
+  color: #8b5cf6;
 }
 
 #tooltip {
@@ -937,6 +990,7 @@ button {
           <span id="trend-status" role="status" aria-live="polite"></span>
         </div>
         <div id="ma-tools">
+          <button type="button" id="rsi-toggle" aria-pressed="true" title="RSI 14 지표 표시/숨김">RSI</button>
           <div id="ma-legend" aria-label="이동평균선"></div>
           <button
             type="button"
@@ -977,6 +1031,7 @@ button {
         <div id="chart"></div>
         <svg id="trend-layer" aria-hidden="true"></svg>
         <div id="trend-labels"></div>
+        <div id="rsi-legend" hidden><span>RSI 14</span><b id="rsi-value">—</b></div>
         <div id="tooltip" hidden></div>
         <div id="empty-state" hidden>표시할 경기 데이터가 없습니다.</div>
       </div>
@@ -1111,6 +1166,38 @@ button {
     return out;
   }
 
+  // Wilder RSI on close prices; emits from candle index `period` onward
+  function rsiSeries(candles, period) {
+    const p = period === undefined ? 14 : Number(period);
+    if (!Array.isArray(candles) || !Number.isInteger(p) || p < 1 || candles.length <= p) return [];
+    const out = [];
+    let sumGain = 0;
+    let sumLoss = 0;
+    let avgGain = 0;
+    let avgLoss = 0;
+    for (let i = 1; i < candles.length; i++) {
+      const diff = candles[i].close - candles[i - 1].close;
+      const gain = diff > 0 ? diff : 0;
+      const loss = diff < 0 ? -diff : 0;
+      if (i <= p) {
+        sumGain += gain;
+        sumLoss += loss;
+        if (i < p) continue;
+        avgGain = sumGain / p;
+        avgLoss = sumLoss / p;
+      } else {
+        avgGain = (avgGain * (p - 1) + gain) / p;
+        avgLoss = (avgLoss * (p - 1) + loss) / p;
+      }
+      let value;
+      if (avgLoss === 0 && avgGain === 0) value = 50;
+      else if (avgLoss === 0) value = 100;
+      else value = 100 - 100 / (1 + avgGain / avgLoss);
+      out.push({ time: candles[i].time, value: value });
+    }
+    return out;
+  }
+
   function summarize(series) {
     if (series.length === 0) {
       return {
@@ -1237,6 +1324,7 @@ button {
     buildSeries: buildSeries,
     buildCandles: buildCandles,
     movingAverage: movingAverage,
+    rsiSeries: rsiSeries,
     summarize: summarize,
     resolveTeamId: resolveTeamId,
     winsNeeded: winsNeeded,
@@ -1271,6 +1359,17 @@ button {
   const MA_NEW_COLORS = ["#f43f5e", "#0ea5e9", "#84cc16", "#8b5cf6", "#f59e0b", "#ec4899"];
   const TREND_KEY = "kbo_trend_lines_v1";
   const TREND_COLOR = "#1b2230";
+  const RSI_KEY = "kbo_rsi_on_v1";
+  const RSI_PERIOD = 14;
+  const RSI_COLOR = "#8b5cf6";
+
+  function loadRsiOn() {
+    try { return localStorage.getItem(RSI_KEY) !== "0"; } catch (_) { return true; }
+  }
+
+  function saveRsiOn() {
+    try { localStorage.setItem(RSI_KEY, state.rsiOn ? "1" : "0"); } catch (_) { /* ignore */ }
+  }
 
   function loadTrendLines() {
     try {
@@ -1334,6 +1433,9 @@ button {
     maAdd: document.getElementById("ma-add"),
     maReset: document.getElementById("ma-reset"),
     maPresets: Array.from(document.querySelectorAll("#ma-panel [data-preset]")),
+    rsiToggle: document.getElementById("rsi-toggle"),
+    rsiLegend: document.getElementById("rsi-legend"),
+    rsiValue: document.getElementById("rsi-value"),
     trendBtn: document.getElementById("trend-btn"),
     hlineBtn: document.getElementById("hline-btn"),
     trendClear: document.getElementById("trend-clear"),
@@ -1361,6 +1463,10 @@ button {
     candleSeries: null,
     maSeries: [],
     maSettings: loadMa(),
+    rsiOn: loadRsiOn(),
+    rsiSeries: null,
+    rsiByTime: new Map(),
+    rsiLatest: null,
     trendLines: loadTrendLines(),
     trendMode: false,
     trendTool: "trend",
@@ -1518,6 +1624,7 @@ button {
         background: { type: LWC.ColorType.Solid, color: "#ffffff" },
         textColor: "#4b5563",
         fontSize: 12,
+        panes: { enableResize: false, separatorColor: "#e3e7ee" },
       },
       grid: {
         vertLines: { color: "#eef1f5" },
@@ -1560,10 +1667,14 @@ button {
     });
 
     state.maSeries = [];
+    observeMainPane();
 
     state.chart.subscribeCrosshairMove(onCrosshairMove);
     state.chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleTrendOverlay);
-    els.chart.addEventListener("mouseleave", hideTooltip);
+    els.chart.addEventListener("mouseleave", function () {
+      hideTooltip();
+      resetRsiLegend();
+    });
 
     const resizeObserver = new ResizeObserver(function () {
       const width = els.chart.clientWidth;
@@ -1613,6 +1724,79 @@ button {
       series.setData(window.KboCalc.movingAverage(state.candles, line.period));
       state.maSeries.push(series);
     }
+  }
+
+  function setRsiLegendValue(value) {
+    els.rsiValue.textContent = value === null ? "—" : Number(value).toFixed(1);
+  }
+
+  function resetRsiLegend() {
+    setRsiLegendValue(state.rsiLatest);
+  }
+
+  function updateRsiLegend(time) {
+    setRsiLegendValue(state.rsiByTime.has(time) ? state.rsiByTime.get(time) : null);
+  }
+
+  function syncRsiSeries() {
+    if (!state.chart) return;
+    const LWC = window.LightweightCharts;
+    if (state.rsiSeries) {
+      state.chart.removeSeries(state.rsiSeries);
+      state.rsiSeries = null;
+    }
+    if (state.chart.panes().length > 1) state.chart.removePane(1);
+    state.rsiByTime = new Map();
+    state.rsiLatest = null;
+    els.rsiToggle.setAttribute("aria-pressed", state.rsiOn ? "true" : "false");
+
+    // 기간(캔들 15개 미만)이 짧으면 RSI를 만들 수 없으므로 패널도 띄우지 않는다
+    const data = state.rsiOn ? window.KboCalc.rsiSeries(state.candles, RSI_PERIOD) : [];
+    for (const p of data) state.rsiByTime.set(p.time, p.value);
+    state.rsiLatest = data.length > 0 ? data[data.length - 1].value : null;
+    els.rsiLegend.hidden = data.length === 0;
+    resetRsiLegend();
+
+    if (data.length === 0) {
+      scheduleTrendOverlay();
+      return;
+    }
+
+    const series = state.chart.addSeries(LWC.LineSeries, {
+      color: RSI_COLOR,
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+      priceFormat: { type: "price", precision: 1, minMove: 0.1 },
+      autoscaleInfoProvider: function () {
+        return { priceRange: { minValue: 0, maxValue: 100 } };
+      },
+    }, 1);
+    series.priceScale().applyOptions({
+      borderColor: "#e3e7ee",
+      scaleMargins: { top: 0.12, bottom: 0.12 },
+    });
+    for (const level of [70, 30]) {
+      series.createPriceLine({
+        price: level,
+        color: "#cbd5e1",
+        lineWidth: 1,
+        lineStyle: LWC.LineStyle.Dashed,
+        axisLabelVisible: true,
+        axisLabelColor: "#e2e8f0",
+        axisLabelTextColor: "#475569",
+      });
+    }
+    series.setData(data);
+    state.rsiSeries = series;
+
+    const panes = state.chart.panes();
+    if (panes.length > 1) {
+      panes[0].setStretchFactor(3);
+      panes[1].setStretchFactor(1);
+    }
+    scheduleTrendOverlay();
   }
 
   function renderMaPanel() {
@@ -1813,6 +1997,21 @@ button {
     return el;
   }
 
+  let mainPaneObserver = null;
+  let observedMainPane = null;
+
+  // 패널 추가·제거는 차트 크기를 바꾸지 않으므로 메인 패널 요소 자체의 높이 변화를 감시한다
+  function observeMainPane() {
+    if (!state.chart) return;
+    const panes = state.chart.panes();
+    const el = panes[0] && panes[0].getHTMLElement();
+    if (!el || el === observedMainPane) return;
+    if (!mainPaneObserver) mainPaneObserver = new ResizeObserver(scheduleTrendOverlay);
+    if (observedMainPane) mainPaneObserver.unobserve(observedMainPane);
+    observedMainPane = el;
+    mainPaneObserver.observe(el);
+  }
+
   function scheduleTrendOverlay() {
     if (state.trendRaf) return;
     state.trendRaf = requestAnimationFrame(function () {
@@ -1823,12 +2022,18 @@ button {
 
   function renderTrendOverlay() {
     if (!state.chart || !els.trendLayer) return;
+    observeMainPane();
     const layer = els.trendLayer;
     const w = els.chart.clientWidth;
-    const h = els.chart.clientHeight;
+    const pane = state.chart.paneSize(0);
+    const paneH = Math.max(1, pane.height);
+    // RSI 패널이 생기면 오버레이는 메인 패널 높이까지만 덮어 그 영역 밖에서는 그리기가 시작되지 않는다
+    layer.style.width = w + "px";
+    layer.style.height = paneH + "px";
     layer.setAttribute("width", w);
-    layer.setAttribute("height", h);
-    layer.setAttribute("viewBox", "0 0 " + w + " " + h);
+    layer.setAttribute("height", paneH);
+    layer.setAttribute("viewBox", "0 0 " + w + " " + paneH);
+    els.rsiLegend.style.top = Math.round(paneH + 8) + "px";
     layer.replaceChildren();
     els.trendLabels.replaceChildren();
 
@@ -1838,7 +2043,6 @@ button {
     els.trendExport.disabled = Object.keys(state.trendLines).length === 0;
     if (state.candles.length === 0 || !state.selectedId) return;
 
-    const pane = state.chart.paneSize(0);
     const lastIndex = state.candles.length - 1;
     const lastX = trendIndexToX(lastIndex);
     const lastVisible = lastX !== null && lastX >= 0 && lastX <= pane.width;
@@ -1962,7 +2166,10 @@ button {
       handleScroll: !state.trendMode,
       handleScale: !state.trendMode,
     });
-    if (state.trendMode) hideTooltip();
+    if (state.trendMode) {
+      hideTooltip();
+      resetRsiLegend();
+    }
     renderTrendOverlay();
   }
 
@@ -2143,7 +2350,12 @@ button {
         return;
       }
       if (!state.trendDraft) return;
-      state.trendDraft.cursor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      const pane = state.chart.paneSize(0);
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      state.trendDraft.cursor = px >= 0 && px <= pane.width && py >= 0 && py <= pane.height
+        ? { x: px, y: py }
+        : null;
       renderTrendOverlay();
     });
 
@@ -2183,6 +2395,7 @@ button {
     if (state.candles.length === 0) {
       state.candleSeries.setData([]);
       syncMaSeries();
+      syncRsiSeries();
       els.emptyState.textContent = "표시할 경기 데이터가 없습니다.";
       els.emptyState.hidden = false;
       renderTrendOverlay();
@@ -2192,6 +2405,7 @@ button {
     els.emptyState.hidden = true;
     state.candleSeries.setData(state.candles);
     syncMaSeries();
+    syncRsiSeries();
 
     const isGame = state.timeframe === "game";
     state.chart.applyOptions({
@@ -2284,16 +2498,24 @@ button {
   }
 
   function onCrosshairMove(param) {
-    if (
-      !param ||
-      !param.point ||
-      param.time === undefined ||
-      state.candles.length === 0 ||
-      param.point.x < 0 ||
-      param.point.y < 0 ||
-      param.point.x > els.chart.clientWidth ||
-      param.point.y > els.chart.clientHeight
-    ) {
+    const valid =
+      param &&
+      param.point &&
+      param.time !== undefined &&
+      state.candles.length > 0 &&
+      param.point.x >= 0 &&
+      param.point.y >= 0 &&
+      param.point.x <= els.chart.clientWidth &&
+      param.point.y <= els.chart.clientHeight;
+    if (!valid) {
+      resetRsiLegend();
+      hideTooltip();
+      return;
+    }
+
+    updateRsiLegend(param.time);
+    // v5 다중 패널에서 point는 해당 패널 기준 좌표이고 paneIndex로 패널을 구분한다
+    if (param.paneIndex > 0) {
       hideTooltip();
       return;
     }
@@ -2329,6 +2551,12 @@ button {
       btn.addEventListener("click", function () {
         setTimeframe(btn.dataset.timeframe);
       });
+    });
+
+    els.rsiToggle.addEventListener("click", function () {
+      state.rsiOn = !state.rsiOn;
+      saveRsiOn();
+      syncRsiSeries();
     });
   }
 
