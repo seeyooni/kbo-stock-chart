@@ -1106,6 +1106,7 @@ button {
       high: group.high,
       low: group.low,
       close: group.close,
+      even: group.net === 0, // 승수 = 패수 (무승부 경기 포함)
       gameCount: group.gameCount,
       startDate: group.startDate,
       endDate: group.endDate,
@@ -1136,6 +1137,7 @@ button {
           low: prevIndex,
           close: prevIndex,
           gameCount: 0,
+          net: 0,
           startDate: point.date,
           endDate: point.date,
           result: point.result,
@@ -1147,6 +1149,7 @@ button {
       group.high = Math.max(group.high, point.index);
       group.low = Math.min(group.low, point.index);
       group.gameCount += 1;
+      group.net += point.result === "W" ? 1 : point.result === "L" ? -1 : 0;
       group.endDate = point.date;
       prevIndex = point.index;
     }
@@ -2404,9 +2407,9 @@ button {
     }
 
     els.emptyState.hidden = true;
-    // 시가=종가는 무승부뿐(승·패는 곱해도 상쇄되지 않음) → 회색 도지
+    // 승패가 같은 캔들(무승부 경기, 3승 3패 주 등)은 회색. +1%·-1%가 0.9999라 그냥 두면 하락색이 됨
     state.candleSeries.setData(state.candles.map(function (c) {
-      return c.open === c.close ? Object.assign({}, c, { color: DRAW_COLOR }) : c;
+      return c.even ? Object.assign({}, c, { color: DRAW_COLOR, wickColor: DRAW_COLOR }) : c;
     }));
     syncMaSeries();
     syncRsiSeries();
