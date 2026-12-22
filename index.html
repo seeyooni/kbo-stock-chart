@@ -642,9 +642,10 @@ button {
 .trend-label {
   position: absolute;
   display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 5px 9px;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 5px 5px 9px;
   font-size: 11px;
   font-weight: 700;
   line-height: 1.35;
@@ -656,6 +657,40 @@ button {
   transform: translate(calc(-100% - 10px), -50%);
   pointer-events: auto;
   font-variant-numeric: tabular-nums;
+}
+
+.trend-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.trend-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  color: #cbd5e1;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.trend-del:hover {
+  color: #1b2230;
+  background: #ffffff;
+}
+
+.trend-del:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 1px;
 }
 
 .trend-sub {
@@ -1814,7 +1849,7 @@ button {
       current: state.candles[lastIndex].close,
       pane: pane,
     };
-    for (const line of lines) drawTrendLine(layer, line, ctx);
+    lines.forEach(function (line, i) { drawTrendLine(layer, line, ctx, i); });
 
     if (state.trendMode && state.trendTool === "h" && state.trendPreviewY !== null) {
       layer.append(svgEl("line", {
@@ -1839,13 +1874,17 @@ button {
     }
   }
 
-  function appendTrendLabel(anchorX, y, target, ctx) {
+  function appendTrendLabel(anchorX, y, target, ctx, index) {
     if (target === null || y === null) return;
     const label = document.createElement("div");
     label.className = "trend-label";
+    label.dataset.index = String(index);
     label.style.left = anchorX + "px";
     label.style.top = Math.max(28, Math.min(ctx.pane.height - 28, y)) + "px";
     label.title = "연속 승리(승 +1% 복리) 기준 · 무승부는 영향 없음 · 패배가 섞이면 그만큼 더 필요합니다";
+
+    const text = document.createElement("span");
+    text.className = "trend-text";
 
     const main = document.createElement("span");
     main.textContent = "목표 " + fmtPrice(target);
@@ -1861,12 +1900,20 @@ button {
       sub.classList.add("up");
       sub.textContent = fmtPct(((target - ctx.current) / ctx.current) * 100) + " · " + wins + "승 필요";
     }
+    text.append(main, sub);
 
-    label.append(main, sub);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "trend-del";
+    del.textContent = "×";
+    del.setAttribute("aria-label", "이 선 삭제");
+    del.title = "이 선 삭제";
+
+    label.append(text, del);
     els.trendLabels.append(label);
   }
 
-  function drawTrendLine(layer, line, ctx) {
+  function drawTrendLine(layer, line, ctx, index) {
     if (line.type === "h") {
       const y = trendPriceToY(line.price);
       if (y === null) return;
@@ -1874,7 +1921,7 @@ button {
         x1: 0, y1: y, x2: ctx.pane.width, y2: y,
         stroke: TREND_COLOR, "stroke-width": 2,
       }));
-      appendTrendLabel(ctx.pane.width - 4, y, line.price, ctx);
+      appendTrendLabel(ctx.pane.width - 4, y, line.price, ctx, index);
       return;
     }
 
@@ -1901,7 +1948,7 @@ button {
     layer.append(svgEl("circle", { cx: xB, cy: yB, r: 3.5, fill: TREND_COLOR }));
 
     if (!ctx.lastVisible || yT === null) return;
-    appendTrendLabel(ctx.lastX, yT, target, ctx);
+    appendTrendLabel(ctx.lastX, yT, target, ctx, index);
   }
 
   function setTrendMode(on) {
@@ -2032,6 +2079,20 @@ button {
       saveTrendLines();
       renderTrendOverlay();
       setTrendStatus("선 " + added + "개를 불러왔습니다.");
+    });
+
+    els.trendLabels.addEventListener("click", function (event) {
+      const btn = event.target.closest(".trend-del");
+      if (!btn) return;
+      const label = btn.closest(".trend-label");
+      const index = Number(label && label.dataset.index);
+      const key = trendKey();
+      const lines = state.trendLines[key];
+      if (!lines || !Number.isInteger(index) || index < 0 || index >= lines.length) return;
+      lines.splice(index, 1);
+      if (lines.length === 0) delete state.trendLines[key];
+      saveTrendLines();
+      renderTrendOverlay();
     });
 
     els.trendClear.addEventListener("click", function () {
